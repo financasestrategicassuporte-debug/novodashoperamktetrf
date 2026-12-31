@@ -6,12 +6,11 @@
 //
 // Cruza:
 //   - Planilha "Isca Gratuita- Leads- Funil" (leads, eventos e visitas), lida pelo
-//     próprio site com uma chave só de leitura
+//     próprio site, que só responde a quem está logado neste painel
 //   - Meta Graph API, apenas as campanhas deste funil: as que têm a palavra ISCA
 //     no nome ou cujo nome/ID chegou no utm_campaign de uma visita ou lead
 //
 // Variáveis de ambiente:
-//   ISCA_PAINEL_SEGREDO   (obrigatória) valor de SEGREDO_PAINEL, nas propriedades do Apps Script
 //   ISCA_PAINEL_URL       (opcional) endereço de leitura do site
 //   META_ACCESS_TOKEN, META_AD_ACCOUNT_ID, META_API_VERSION (as mesmas do painel)
 
@@ -119,12 +118,15 @@ const gasto = (rows) => rows.reduce((a, r) => ({
   spend: a.spend + num(r.spend), impressions: a.impressions + num(r.impressions), clicks: a.clicks + num(r.clicks), link: a.link + num(r.inline_link_clicks),
 }), { spend: 0, impressions: 0, clicks: 0, link: 0 });
 
-async function lerPlanilha() {
-  const segredo = process.env.ISCA_PAINEL_SEGREDO || '';
-  if (!segredo) return { erro: 'Falta criar a variável ISCA_PAINEL_SEGREDO na Vercel deste painel e publicar de novo.' };
+// O site confirma com este painel que a sessão é válida antes de entregar os leads.
+async function lerPlanilha(cookies) {
+  const sessao = decodeURIComponent((/(?:^|;\s*)dash_session=([^;]+)/.exec(cookies || '') || [])[1] || '');
+  if (!sessao) return { erro: 'Entre de novo no painel para ver este funil.' };
   try {
-    const r = await fetch(PAINEL_URL, { headers: { Authorization: `Bearer ${segredo.trim()}`, Accept: 'application/json' } });
-    if (r.status === 401) return { erro: 'A chave ISCA_PAINEL_SEGREDO não confere com SEGREDO_PAINEL do Apps Script.' };
+    const r = await fetch(PAINEL_URL, { headers: { Authorization: `Bearer ${sessao}`, Accept: 'application/json' } });
+    if (r.status === 401) return { erro: 'Sua sessão não foi aceita. Saia e entre de novo no painel.' };
+    if (r.status === 503) return { erro: 'Falta criar a variável GOOGLE_PAINEL_SEGREDO na Vercel do site (funil-gestao-fitness) e publicar o site de novo.' };
+    if (r.status === 403) return { erro: 'A chave GOOGLE_PAINEL_SEGREDO, na Vercel do site, não confere com SEGREDO_PAINEL do Apps Script.' };
     if (!r.ok) return { erro: `A planilha do funil não respondeu (HTTP ${r.status}).` };
     return { dados: await r.json() };
   } catch {
@@ -257,7 +259,7 @@ export default async function handler(req, res) {
   const { since, until } = janela(req.query || {});
   const time_range = JSON.stringify({ since, until });
   const campos = 'campaign_id,campaign_name,spend,impressions,clicks,inline_link_clicks';
-  const [planilha, todas] = await Promise.all([lerPlanilha(), meta({ level: 'campaign', fields: campos, time_range })]);
+  const [planilha, todas] = await Promise.all([lerPlanilha(req.headers && req.headers.cookie), meta({ level: 'campaign', fields: campos, time_range })]);
   if (planilha.erro) {
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ funnel: 'isca', configured: false, message: planilha.erro, range: { since, until } });
